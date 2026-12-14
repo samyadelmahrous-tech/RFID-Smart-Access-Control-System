@@ -8,12 +8,12 @@
 #include <LiquidCrystal_I2C.h>
 
 // WiFi
-#define WIFI_SSID "Amir"
-#define WIFI_PASS "ninga182008"
+#define WIFI_SSID ""
+#define WIFI_PASS ""
 
 // Firebase
 #define FIREBASE_HOST "rfid-891ca-default-rtdb.europe-west1.firebasedatabase.app"
-#define FIREBASE_AUTH "ZcULS2aqwGYzI7HNHGP2lA4lk2fQIkyckg9jwXbA"
+#define FIREBASE_AUTH ""
 
 // RC522 pins
 #define SS_PIN  5
