@@ -1,0 +1,182 @@
+#include <WiFi.h>
+#include <SPI.h>
+#include <Wire.h>
+#include <time.h>
+#include <MFRC522.h>
+#include <FirebaseESP32.h>
+#include <ESP32Servo.h>
+#include <LiquidCrystal_I2C.h>
+
+// WiFi
+#define WIFI_SSID "Amir"
+#define WIFI_PASS "ninga182008"
+
+// Firebase
+#define FIREBASE_HOST "rfid-891ca-default-rtdb.europe-west1.firebasedatabase.app"
+#define FIREBASE_AUTH "ZcULS2aqwGYzI7HNHGP2lA4lk2fQIkyckg9jwXbA"
+
+// RC522 pins
+#define SS_PIN  5
+#define RST_PIN 22
+
+// Servo
+#define SERVO_PIN    13
+#define ANGLE_CLOSED 0
+#define ANGLE_OPEN   90
+#define OPEN_TIME_MS 2000
+
+// LCD
+#define LCD_SDA  32
+#define LCD_SCL  33
+#define LCD_ADDR 0x27
+
+// LEDs
+#define GREEN_LED 25
+#define RED_LED   26
+
+MFRC522 rfid(SS_PIN, RST_PIN);
+FirebaseData fbdo;
+FirebaseAuth auth;
+FirebaseConfig config;
+Servo gate;
+LiquidCrystal_I2C lcd(LCD_ADDR, 16, 2);
+
+String readUID() {
+  String uid = "";
+  for (byte i = 0; i < rfid.uid.size; i++) {
+    if (rfid.uid.uidByte[i] < 0x10) uid += "0";
+    uid += String(rfid.uid.uidByte[i], HEX);
+  }
+  uid.toUpperCase();
+  return uid;
+}
+
+String getTimeStr() {
+  struct tm t;
+  if (!getLocalTime(&t)) return "unknown";
+  char buf[20];
+  strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &t);
+  return String(buf);
+}
+
+void showMsg(String line1, String line2 = "") {
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print(line1.substring(0, 16));
+  lcd.setCursor(0, 1);
+  lcd.print(line2.substring(0, 16));
+}
+
+void showReady() {
+  showMsg("Scan your card", "...");
+}
+
+void openGate() {
+  digitalWrite(GREEN_LED, HIGH);
+  gate.write(ANGLE_OPEN);
+  delay(OPEN_TIME_MS);
+  gate.write(ANGLE_CLOSED);
+  digitalWrite(GREEN_LED, LOW);
+}
+
+void connectWiFi() {
+  showMsg("Connecting WiFi");
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial.print("Connecting WiFi");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nWiFi connected");
+  showMsg("WiFi connected");
+  delay(800);
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(GREEN_LED, OUTPUT);
+  pinMode(RED_LED, OUTPUT);
+  digitalWrite(GREEN_LED, LOW);
+  digitalWrite(RED_LED, LOW);
+
+  Wire.begin(LCD_SDA, LCD_SCL);
+  lcd.begin();
+  lcd.backlight();
+  showMsg("Starting...");
+
+  gate.setPeriodHertz(50);
+  gate.attach(SERVO_PIN, 500, 2400);
+  gate.write(ANGLE_CLOSED);
+
+  SPI.begin(18, 19, 23, 5);
+  rfid.PCD_Init();
+  rfid.PCD_SetAntennaGain(rfid.RxGain_max);
+
+  connectWiFi();
+
+  // Egypt time (UTC+2)
+  configTime(2 * 3600, 0, "pool.ntp.org");
+
+  config.host = FIREBASE_HOST;
+  config.signer.tokens.legacy_token = FIREBASE_AUTH;
+  Firebase.begin(&config, &auth);
+  Firebase.reconnectWiFi(true);
+
+  Serial.println("Ready. Scan a card...");
+  showReady();
+}
+
+void loop() {
+  if (WiFi.status() != WL_CONNECTED) {
+    connectWiFi();
+    showReady();
+  }
+
+  if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) return;
+
+  String uid = readUID();
+  Serial.println("UID: " + uid);
+  showMsg("Checking...");
+
+  if (Firebase.getString(fbdo, "/" + uid + "/Name")) {
+    String name = fbdo.stringData();
+
+    bool wasInside = false;
+    if (Firebase.getBool(fbdo, "/" + uid + "/statue")) {
+      wasInside = fbdo.boolData();
+    }
+
+    bool inside = !wasInside;
+
+    if (Firebase.setBool(fbdo, "/" + uid + "/statue", inside)) {
+      Serial.println(name + (inside ? " : IN" : " : OUT"));
+      showMsg(name, inside ? "Welcome - IN" : "Goodbye - OUT");
+
+      // Save log with exact time
+      FirebaseJson log;
+      log.set("uid", uid);
+      log.set("name", name);
+      log.set("action", inside ? "IN" : "OUT");
+      log.set("time", getTimeStr());
+      Firebase.pushJSON(fbdo, "/logs", log);
+
+      openGate();
+    } else {
+      Serial.println("Update failed: " + fbdo.errorReason());
+      showMsg("Update failed", "Try again");
+      delay(2000);
+    }
+  } else {
+    Serial.println("Card not found / error: " + fbdo.errorReason());
+    showMsg("Card not found", "Access denied");
+    digitalWrite(RED_LED, HIGH);
+    delay(2000);
+    digitalWrite(RED_LED, LOW);
+  }
+
+  rfid.PICC_HaltA();
+  rfid.PCD_StopCrypto1();
+  delay(500);
+  showReady();
+}
